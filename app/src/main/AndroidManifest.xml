@@ -15,6 +15,13 @@
 		android:name="android.permission.WRITE_EXTERNAL_STORAGE"
 		android:maxSdkVersion="29" />
 
+	<!-- Package visibility (Android 11+): clientes de Roblox soportados -->
+	<queries>
+		<package android:name="com.roblox.client" />
+		<package android:name="com.roblox.client.vnggames" />
+		<package android:name="com.roblox.client.samsunggalaxy" />
+	</queries>
+
 	<application
 		android:name=".App"
 		android:allowBackup="true"
