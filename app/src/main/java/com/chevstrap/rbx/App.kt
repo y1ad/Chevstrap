@@ -31,9 +31,9 @@ class App : Application() {
     companion object {
         private var confManager: ConfigManager? = null
         const val PROJECT_NAME = "Chevstrap"
-        const val PROJECT_REPOSITORY = "FrosSky/Chevstrap"
+        const val PROJECT_REPOSITORY = "y1ad/Chevstrap"
         const val PROJECT_DOWNLOAD_LINK =
-            "https://github.com/FrosSky/Chevstrap/releases/latest"
+            "https://github.com/y1ad/Chevstrap/releases/latest"
         const val DISCORD_SERVER_INVITE_LINK =
             "https://discord.gg/invite/2UcmM842h4"
         const val PROJECT_WIKI =
