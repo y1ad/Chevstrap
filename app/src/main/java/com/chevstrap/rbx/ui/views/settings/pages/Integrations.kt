@@ -149,6 +149,20 @@ object Integrations {
         )
 
         fragment.addToggle(
+            "discord_usage_presence",
+            "Basic activity (no root)",
+            "Shows 'Playing Roblox' in your Discord activity while Roblox is open, without the game name. " +
+                    "Works without root. Needs Usage Access and a Discord login. " +
+                    "Only starts when you launch Roblox from Chevstrap.",
+            parentLayout,
+            MethodPair(
+                viewModel,
+                IntegrationsViewModel::usagePresence
+            ),
+            null
+        )
+
+        fragment.addToggle(
             "discord_show_game_activity",
             ResourceManagerEx.getStringOrEmpty(
                 context,

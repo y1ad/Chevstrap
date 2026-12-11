@@ -6,6 +6,7 @@ import com.chevstrap.rbx.App
 import com.chevstrap.rbx.ConfigManager
 import com.chevstrap.rbx.R
 import com.chevstrap.rbx.SettingsActivity
+import com.chevstrap.rbx.UsagePresenceService
 import com.chevstrap.rbx.enums.DiscordStatusType
 import com.chevstrap.rbx.extensions.ResourceManagerEx
 import com.chevstrap.rbx.ui.Frontend
@@ -45,6 +46,37 @@ class IntegrationsViewModel {
                 return
             }
             App.config.data.showGameActivity = value
+        }
+
+    // Basic (no root) mode: shows a generic 'Playing Roblox' while Roblox is in the foreground.
+    var usagePresence: Boolean
+        get() = App.config.data.usagePresenceEnabled
+        set(value) {
+            if (value && isUserNotLoggedDiscord()) {
+                showDialogUserNotLoggedDiscord()
+                return
+            }
+
+            App.config.data.usagePresenceEnabled = value
+
+            val context = App.appContext
+
+            if (
+                value &&
+                context != null &&
+                !UsagePresenceService.hasUsageAccess(context)
+            ) {
+                Frontend.showMessageBoxWithRunnable(
+                    App.savedFragmentActivity,
+                    "To show 'Playing Roblox' on Discord without root, Chevstrap needs Usage Access. " +
+                            "Tap OK, then find Chevstrap in the list and allow it.",
+                    false,
+                    Runnable {
+                        UsagePresenceService.openUsageAccessSettings(context)
+                    },
+                    null
+                )
+            }
         }
 
     var activityTrackerEnabled: Boolean
