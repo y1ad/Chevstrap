@@ -150,16 +150,23 @@ object Integrations {
 
         fragment.addToggle(
             "discord_usage_presence",
-            "Basic activity (no root)",
-            "Shows 'Playing Roblox' in your Discord activity while Roblox is open, without the game name. " +
-                    "Works without root. Needs Usage Access and a Discord login. " +
-                    "Only starts when you launch Roblox from Chevstrap.",
+            "Roblox activity (no root)",
+            "Shows your Roblox session on Discord without root. Add the autoexec script " +
+                    "(button below) to also show the game name and icon. Needs a Discord login. " +
+                    "Usage Access is recommended. Only starts when you launch Roblox from Chevstrap.",
             parentLayout,
             MethodPair(
                 viewModel,
                 IntegrationsViewModel::usagePresence
             ),
             null
+        )
+
+        fragment.addButton(
+            "Copy autoexec script",
+            "Copies a Lua script. Paste it in a .lua file inside your executor's autoexec folder.",
+            parentLayout,
+            MethodAction { viewModel.copyAutoexecScript() },
         )
 
         fragment.addToggle(

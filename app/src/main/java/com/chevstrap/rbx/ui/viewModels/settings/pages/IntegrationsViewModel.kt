@@ -1,6 +1,10 @@
 package com.chevstrap.rbx.ui.viewModels.settings.pages
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import chevstrap.preference.PrefsManager
 import com.chevstrap.rbx.App
 import com.chevstrap.rbx.ConfigManager
@@ -48,7 +52,7 @@ class IntegrationsViewModel {
             App.config.data.showGameActivity = value
         }
 
-    // Basic (no root) mode: shows a generic 'Playing Roblox' while Roblox is in the foreground.
+    // Roblox activity without root: Usage Access (is Roblox open?) + autoexec script (which game?).
     var usagePresence: Boolean
         get() = App.config.data.usagePresenceEnabled
         set(value) {
@@ -68,8 +72,9 @@ class IntegrationsViewModel {
             ) {
                 Frontend.showMessageBoxWithRunnable(
                     App.savedFragmentActivity,
-                    "To show 'Playing Roblox' on Discord without root, Chevstrap needs Usage Access. " +
-                            "Tap OK, then find Chevstrap in the list and allow it.",
+                    "Chevstrap can tell when Roblox is open using Usage Access (recommended). " +
+                            "Tap OK to open the settings, then find Chevstrap and allow it. " +
+                            "Without it, only the autoexec script is used.",
                     false,
                     Runnable {
                         UsagePresenceService.openUsageAccessSettings(context)
@@ -78,6 +83,34 @@ class IntegrationsViewModel {
                 )
             }
         }
+
+    fun copyAutoexecScript() {
+        val context = App.appContext ?: return
+        val tag = "IntegrationsViewModel::copyAutoexecScript"
+
+        try {
+            val script = context.assets
+                .open("chevstrap_rpc.lua")
+                .bufferedReader()
+                .use { it.readText() }
+
+            val clipboard =
+                context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+
+            clipboard.setPrimaryClip(
+                ClipData.newPlainText("Chevstrap autoexec script", script)
+            )
+
+            Toast.makeText(
+                context,
+                "Script copied. Paste it in a .lua file in your executor's autoexec folder.",
+                Toast.LENGTH_LONG
+            ).show()
+        } catch (e: Exception) {
+            App.logger.writeLine(tag, "Failed to copy the script")
+            App.logger.writeException(tag, e)
+        }
+    }
 
     var activityTrackerEnabled: Boolean
         get() = App.config.data.activityTrackerEnabled

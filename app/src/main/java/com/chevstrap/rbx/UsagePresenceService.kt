@@ -21,18 +21,26 @@ import chevstrap.gateway.DiscordWsManager
 import chevstrap.preference.PrefsManager
 import com.chevstrap.rbx.appDirectories.RobloxClientData
 import com.chevstrap.rbx.integrations.RobloxDiscordRPC
+import com.chevstrap.rbx.models.entities.ExternalAssetFetcher
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Basic (no root) Discord presence.
+ * Discord presence for Roblox without root.
  *
  * The normal activity tracking reads Roblox's log files, which Android does not let a
- * regular app do. This service does not need them: it asks UsageStatsManager (Usage Access
- * permission) which app is in the foreground and, while a Roblox client is, publishes a
- * generic "Playing Roblox" presence. It cannot know the game name.
+ * regular app do. This service has two sources instead:
+ *
+ *  1. Usage Access (UsageStatsManager): tells whether a Roblox client is in the foreground.
+ *     With only this, the presence is a generic 'Playing Roblox'.
+ *  2. The autoexec script (see LocalBridge): tells which game is being played, so the
+ *     presence can show the game name, creator, icon and a button.
  *
  * It is started from LaunchHandler when Roblox is launched through Chevstrap, and stops on
  * its own when Roblox has been closed for a while.
@@ -41,6 +49,15 @@ class UsagePresenceService : Service() {
 
     private var executor: ScheduledExecutorService? = null
     private var rpc: DiscordWsManager? = null
+    private var bridge: LocalBridge? = null
+
+    @Volatile
+    private var bridgeInfo: LocalBridge.Info? = null
+
+    private val http = OkHttpClient()
+    private val externalAssets = ExternalAssetFetcher()
+    private val gameIconCache = HashMap<Long, String>()
+    private var chevstrapIconAsset: String? = null
 
     // The state below is only touched from the worker thread (except resetState).
     private var foregroundPackage: String? = null
@@ -48,7 +65,7 @@ class UsagePresenceService : Service() {
     private var serviceStartMs = 0L
     private var lastRobloxSeenMs = 0L
     private var sessionStartMs = 0L
-    private var presenceSent = false
+    private var presenceKey: String? = null
     private var finished = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -76,6 +93,10 @@ class UsagePresenceService : Service() {
     override fun onDestroy() {
         executor?.shutdownNow()
         executor = null
+
+        bridge?.stop()
+        bridge = null
+
         releasePresence(stopConnection = true)
 
         super.onDestroy()
@@ -131,6 +152,13 @@ class UsagePresenceService : Service() {
         executor?.shutdownNow()
         resetState()
 
+        bridge?.stop()
+        bridgeInfo = null
+
+        bridge = LocalBridge { info -> bridgeInfo = info }.also {
+            it.start()
+        }
+
         val pool = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "Chevstrap-UsagePresence").apply {
                 isDaemon = true
@@ -146,7 +174,7 @@ class UsagePresenceService : Service() {
             TimeUnit.MILLISECONDS
         )
 
-        App.logger.writeLine(LOG_TAG, "Basic activity watcher started")
+        App.logger.writeLine(LOG_TAG, "Roblox activity watcher started")
     }
 
     private fun resetState() {
@@ -157,7 +185,7 @@ class UsagePresenceService : Service() {
         lastEventQueryMs = now - INITIAL_LOOKBACK_MS
         lastRobloxSeenMs = 0L
         sessionStartMs = 0L
-        presenceSent = false
+        presenceKey = null
         finished = false
     }
 
@@ -178,26 +206,34 @@ class UsagePresenceService : Service() {
 
         val token = runCatching { PrefsManager.getToken() }.getOrDefault("")
 
-        if (
-            !App.config.data.usagePresenceEnabled ||
-            token.isBlank() ||
-            !hasUsageAccess(this)
-        ) {
+        if (!App.config.data.usagePresenceEnabled || token.isBlank()) {
             App.logger.writeLine(
                 LOG_TAG,
-                "Disabled, no Discord login or no Usage Access. Stopping."
+                "Disabled or no Discord login. Stopping."
             )
             finish()
             return
         }
 
-        updateForegroundPackage(now)
+        val usageAvailable = hasUsageAccess(this)
 
+        if (usageAvailable) {
+            updateForegroundPackage(now)
+        }
+
+        val info = bridgeInfo?.takeIf { now - it.receivedAtMs <= BRIDGE_TTL_MS }
+
+        // With Usage Access it decides whether Roblox is open; without it the script's
+        // heartbeat is the only signal.
         val current = foregroundPackage
-        val robloxInForeground =
-            current != null && current in RobloxClientData.ALL_PACKAGES
+        val robloxActive =
+            if (usageAvailable) {
+                current != null && current in RobloxClientData.ALL_PACKAGES
+            } else {
+                info != null
+            }
 
-        if (robloxInForeground) {
+        if (robloxActive) {
             lastRobloxSeenMs = now
 
             if (sessionStartMs == 0L) {
@@ -205,7 +241,7 @@ class UsagePresenceService : Service() {
 
                 App.logger.writeLine(
                     LOG_TAG,
-                    "Roblox is in the foreground ($current). Session started."
+                    "Roblox is active. Session started."
                 )
             }
         }
@@ -214,17 +250,14 @@ class UsagePresenceService : Service() {
             if (now - serviceStartMs > WAIT_FOR_ROBLOX_MS) {
                 App.logger.writeLine(
                     LOG_TAG,
-                    "Roblox did not come to the foreground in time. Stopping."
+                    "Roblox did not show up in time. Stopping."
                 )
                 finish()
             }
             return
         }
 
-        val sessionActive =
-            robloxInForeground || now - lastRobloxSeenMs <= GRACE_MS
-
-        if (!sessionActive) {
+        if (!robloxActive && now - lastRobloxSeenMs > GRACE_MS) {
             App.logger.writeLine(
                 LOG_TAG,
                 "Roblox has been closed. Clearing presence and stopping."
@@ -234,13 +267,22 @@ class UsagePresenceService : Service() {
         }
 
         // If the log based tracker works (e.g. virtual space) and is already inside a game,
-        // let it publish the detailed presence instead of this generic one.
+        // let it publish the detailed presence instead of this one.
         if (isDetailedPresenceActive()) {
-            if (presenceSent) {
+            if (presenceKey != null) {
                 releasePresence(stopConnection = false)
             }
-        } else if (!presenceSent) {
-            sendPresence()
+            return
+        }
+
+        if (info != null) {
+            val key = "game:${info.placeId}"
+
+            if (presenceKey != key) {
+                sendGamePresence(info, key, now)
+            }
+        } else if (presenceKey != BASIC_KEY) {
+            sendBasicPresence()
         }
     }
 
@@ -279,7 +321,74 @@ class UsagePresenceService : Service() {
         }.getOrDefault(false)
     }
 
-    private fun sendPresence() {
+    private fun baseActivity(startMs: Long): JSONObject {
+        return JSONObject()
+            .put("name", "Roblox")
+            .put("type", 0)
+            .put("application_id", RobloxDiscordRPC.APPLICATION_ID)
+            .put("created_at", System.currentTimeMillis())
+            .put("timestamps", JSONObject().put("start", startMs))
+    }
+
+    private fun sendBasicPresence() {
+        val icon = chevstrapIconAsset
+            ?: resolveExternalAsset(CHEVSTRAP_ICON_URL)?.also {
+                chevstrapIconAsset = it
+            }
+
+        val activity = baseActivity(sessionStartMs)
+            .put("details", "Playing Roblox")
+            .put("state", "Using Chevstrap")
+
+        if (icon != null) {
+            activity.put(
+                "assets",
+                JSONObject()
+                    .put("large_image", icon)
+                    .put("large_text", "Roblox")
+            )
+        }
+
+        publish(activity, BASIC_KEY)
+    }
+
+    private fun sendGamePresence(info: LocalBridge.Info, key: String, now: Long) {
+        // Keep the session time when coming from the basic presence; restart it when the
+        // player moves to a different game.
+        val start =
+            if (presenceKey != null && presenceKey != BASIC_KEY) now else sessionStartMs
+
+        val title = info.name.ifBlank { "Playing Roblox" }
+        val icon = gameIconAsset(info.universeId)
+
+        val activity = baseActivity(start)
+            .put("details", title)
+            .put(
+                "state",
+                if (info.creator.isBlank()) "Using Chevstrap" else "By ${info.creator}"
+            )
+            .put("buttons", JSONArray().put("See game page"))
+            .put(
+                "metadata",
+                JSONObject().put(
+                    "button_urls",
+                    JSONArray().put("https://www.roblox.com/games/${info.placeId}")
+                )
+            )
+
+        if (icon != null) {
+            activity.put(
+                "assets",
+                JSONObject()
+                    .put("large_image", icon)
+                    .put("large_text", title)
+            )
+        }
+
+        publish(activity, key)
+    }
+
+    private fun publish(activity: JSONObject, key: String) {
         val manager = rpc ?: DiscordWsManager().also { rpc = it }
 
         manager.setSession(
@@ -287,22 +396,64 @@ class UsagePresenceService : Service() {
             PrefsManager.getStatus()
         )
 
-        val activity = JSONObject()
-            .put("name", "Roblox")
-            .put("type", 0)
-            .put("application_id", RobloxDiscordRPC.APPLICATION_ID)
-            .put("created_at", System.currentTimeMillis())
-            .put("details", "Playing Roblox")
-            .put("state", "Using Chevstrap")
-            .put(
-                "timestamps",
-                JSONObject().put("start", sessionStartMs)
-            )
-
         manager.setRPC(activity.toString())
-        presenceSent = true
+        presenceKey = key
 
-        App.logger.writeLine(LOG_TAG, "Basic presence sent")
+        App.logger.writeLine(LOG_TAG, "Presence sent ($key)")
+    }
+
+    private fun gameIconAsset(universeId: Long): String? {
+        if (universeId <= 0L) {
+            return null
+        }
+
+        gameIconCache[universeId]?.let { return it }
+
+        val url = gameIconUrl(universeId) ?: return null
+        val asset = resolveExternalAsset(url) ?: return null
+
+        gameIconCache[universeId] = asset
+        return asset
+    }
+
+    private fun gameIconUrl(universeId: Long): String? {
+        return try {
+            val request = Request.Builder()
+                .url(
+                    "https://thumbnails.roblox.com/v1/games/icons" +
+                            "?universeIds=$universeId&returnPolicy=PlaceHolder" +
+                            "&size=512x512&format=Png&isCircular=false"
+                )
+                .build()
+
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    null
+                } else {
+                    JSONObject(response.body.string())
+                        .optJSONArray("data")
+                        ?.optJSONObject(0)
+                        ?.optString("imageUrl")
+                        ?.takeIf { it.startsWith("http") }
+                }
+            }
+        } catch (e: Exception) {
+            App.logger.writeException(LOG_TAG, e)
+            null
+        }
+    }
+
+    // Discord only accepts external images as 'mp:' ids, which it hands out through the
+    // application's external-assets endpoint.
+    private fun resolveExternalAsset(url: String): String? {
+        return try {
+            runBlocking {
+                externalAssets.fetchMPOfUrl(RobloxDiscordRPC.APPLICATION_ID, url)
+            }?.takeIf { it.isNotBlank() }
+        } catch (e: Exception) {
+            App.logger.writeException(LOG_TAG, e)
+            null
+        }
     }
 
     private fun releasePresence(stopConnection: Boolean) {
@@ -317,7 +468,7 @@ class UsagePresenceService : Service() {
             }
         }
 
-        presenceSent = false
+        presenceKey = null
     }
 
     private fun finish() {
@@ -336,22 +487,20 @@ class UsagePresenceService : Service() {
         private const val CHANNEL_NAME = "Roblox activity on Discord"
         private const val NOTIFICATION_ID = 1003
 
+        private const val BASIC_KEY = "basic"
+
+        private const val CHEVSTRAP_ICON_URL =
+            "https://raw.githubusercontent.com/y1ad/Chevstrap/main/app/src/main/ic_launcher-playstore.png"
+
         private const val POLL_INTERVAL_MS = 3_000L
         private const val INITIAL_LOOKBACK_MS = 120_000L
         private const val EVENT_OVERLAP_MS = 2_000L
         private const val GRACE_MS = 20_000L
         private const val WAIT_FOR_ROBLOX_MS = 120_000L
+        private const val BRIDGE_TTL_MS = 45_000L
 
         @JvmStatic
         fun start(context: Context) {
-            if (!hasUsageAccess(context)) {
-                App.logger.writeLine(
-                    LOG_TAG,
-                    "Usage Access is not granted, basic activity will not start"
-                )
-                return
-            }
-
             try {
                 ContextCompat.startForegroundService(
                     context,
