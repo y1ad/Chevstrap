@@ -40,7 +40,8 @@ import java.util.concurrent.TimeUnit
  *  1. Usage Access (UsageStatsManager): tells whether a Roblox client is in the foreground.
  *     With only this, the presence is a generic 'Playing Roblox'.
  *  2. The autoexec script (see LocalBridge): tells which game is being played, so the
- *     presence can show the game name, creator, icon and a button.
+ *     presence can show the game name, creator, icon and a button. Its heartbeat also
+ *     proves that Roblox is still alive when it is in the background.
  *
  * It is started from LaunchHandler when Roblox is launched through Chevstrap, and stops on
  * its own when Roblox has been closed for a while.
@@ -223,15 +224,14 @@ class UsagePresenceService : Service() {
 
         val info = bridgeInfo?.takeIf { now - it.receivedAtMs <= BRIDGE_TTL_MS }
 
-        // With Usage Access it decides whether Roblox is open; without it the script's
-        // heartbeat is the only signal.
+        // Roblox counts as alive when it is in the foreground (Usage Access) or when the
+        // autoexec script has reported recently. The script keeps reporting while Roblox is
+        // in the background (Discord overlay, system dialogs), so it also covers those.
         val current = foregroundPackage
-        val robloxActive =
-            if (usageAvailable) {
-                current != null && current in RobloxClientData.ALL_PACKAGES
-            } else {
-                info != null
-            }
+        val inForeground =
+            usageAvailable && current != null && current in RobloxClientData.ALL_PACKAGES
+
+        val robloxActive = inForeground || info != null
 
         if (robloxActive) {
             lastRobloxSeenMs = now
@@ -257,10 +257,12 @@ class UsagePresenceService : Service() {
             return
         }
 
+        // Android gives no way to tell 'in the background' from 'closed' without root, so
+        // the presence is kept for a long grace period after the last sign of life.
         if (!robloxActive && now - lastRobloxSeenMs > GRACE_MS) {
             App.logger.writeLine(
                 LOG_TAG,
-                "Roblox has been closed. Clearing presence and stopping."
+                "No sign of Roblox for a while. Clearing presence and stopping."
             )
             finish()
             return
@@ -281,7 +283,7 @@ class UsagePresenceService : Service() {
             if (presenceKey != key) {
                 sendGamePresence(info, key, now)
             }
-        } else if (presenceKey != BASIC_KEY) {
+        } else if (presenceKey == null) {
             sendBasicPresence()
         }
     }
@@ -495,7 +497,7 @@ class UsagePresenceService : Service() {
         private const val POLL_INTERVAL_MS = 3_000L
         private const val INITIAL_LOOKBACK_MS = 120_000L
         private const val EVENT_OVERLAP_MS = 2_000L
-        private const val GRACE_MS = 20_000L
+        private const val GRACE_MS = 600_000L
         private const val WAIT_FOR_ROBLOX_MS = 120_000L
         private const val BRIDGE_TTL_MS = 45_000L
 
