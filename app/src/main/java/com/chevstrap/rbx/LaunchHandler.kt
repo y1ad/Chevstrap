@@ -163,6 +163,14 @@ class LaunchHandler(private val launchSettings: LaunchSettings) {
             "Initializing bootstrapper"
         )
 
+        // Basic (no root) Discord presence: starts while Chevstrap is still in the foreground
+        // so Android allows the foreground service. It stops by itself after Roblox closes.
+        if (App.config.data.usagePresenceEnabled) {
+            App.appContext?.let {
+                UsagePresenceService.start(it)
+            }
+        }
+
         val bootstrapper = Bootstrapper(
             launchMode
         )

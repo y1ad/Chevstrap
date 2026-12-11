@@ -17,4 +17,5 @@ data class ConfigData(
     var discordSetOnlineStatus: String = "online",
     var discordAllowCustomPresence: Boolean = false,
     var discordVerifiedCustomPresenceOnly: Boolean = false,
+    var usagePresenceEnabled: Boolean = false,
 )
